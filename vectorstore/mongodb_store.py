@@ -1,6 +1,9 @@
 """
 LangChain MongoDB Atlas Vector Store Implementation for Medical CDSS
-Version: 5.0 - Complete Metadata Structure + Hybrid Search + Clean Logging
+Version: 5.2 - FIXED: Entity reconstruction from categorized metadata
+CRITICAL FIXES: 
+  1. Vector store initialization in load() method
+  2. Entity reconstruction from MongoDB categorized metadata
 """
 
 import numpy as np
@@ -17,6 +20,7 @@ class MongoDBVectorStore:
     - Stores categorized entities matching query response format
     - Supports hybrid search (semantic + entity matching)
     - Clean, production-ready logging
+    - FIXED: Proper vector_store initialization after loading
     """
 
     def __init__(
@@ -187,7 +191,6 @@ class MongoDBVectorStore:
             categorized_metadata = self._restructure_metadata(chunk.entities)
 
             # Create metadata matching EXACT response structure
-            # Metadata contains: chunk_id, page, type, chunk_index, AND categorized entities
             metadata = {
                 # Primary fields
                 "chunk_id": int(chunk.chunk_id),
@@ -195,7 +198,7 @@ class MongoDBVectorStore:
                 "type": str(chunk.chunk_type),
                 "chunk_index": i,
 
-                # Entity metadata - CATEGORIZED format (matching response)
+                # Entity metadata - CATEGORIZED format
                 "age": categorized_metadata.get("age", []),
                 "sex": categorized_metadata.get("sex", []),
                 "biological_structure": categorized_metadata.get("biological_structure", []),
@@ -207,23 +210,20 @@ class MongoDBVectorStore:
                 "disease_disorder": categorized_metadata.get("disease_disorder", [])
             }
 
-            # Text should be the FULL enriched text WITH entities appended
-            enriched_text = chunk.text  # This already has "| medical_entities_identified: ..." appended
-
+            enriched_text = chunk.text
             texts.append(enriched_text)
             metadatas.append(metadata)
 
         # Debug: Check metadata before insertion
         print(f"💾 Inserting documents with categorized metadata...")
-        print(f"   📝 Sample metadata (first chunk):")
         if metadatas:
             sample = metadatas[0]
+            print(f"   📋 Sample metadata (first chunk):")
             print(f"      - chunk_id: {sample.get('chunk_id')}")
             print(f"      - chunk_index: {sample.get('chunk_index')}")
             print(f"      - page: {sample.get('page')}")
-            print(f"      - entities count: {sample.get('entity_count')}")
 
-        # Direct MongoDB insertion (bypassing LangChain to ensure metadata is stored)
+        # Direct MongoDB insertion
         try:
             documents_to_insert = []
             for i, (text, metadata, embedding) in enumerate(zip(texts, metadatas, embedding_list)):
@@ -239,7 +239,7 @@ class MongoDBVectorStore:
                 self.collection.insert_many(documents_to_insert)
                 print(f"   ✅ Inserted {len(documents_to_insert)} documents directly to MongoDB")
             
-            # Now create LangChain wrapper for querying
+            # Create LangChain wrapper for querying
             from langchain_core.embeddings import Embeddings
 
             class PrecomputedEmbeddings(Embeddings):
@@ -279,10 +279,7 @@ class MongoDBVectorStore:
                 print(f"   ✓ chunk_id: {metadata.get('chunk_id')}")
                 print(f"   ✓ page: {metadata.get('page')}")
                 print(f"   ✓ type: {metadata.get('type')}")
-                print(f"   ✓ age: {metadata.get('age', [])}")
-                print(f"   ✓ sex: {metadata.get('sex', [])}")
-                print(f"   ✓ sign_symptom: {len(metadata.get('sign_symptom', []))} items")
-                print(f"   ✓ total entities: {metadata.get('entity_count', 0)}")
+                print(f"   ✓ sign_symptom count: {len(metadata.get('sign_symptom', []))}")
 
         except Exception as e:
             print(f"❌ Error adding documents to MongoDB: {e}")
@@ -301,8 +298,17 @@ class MongoDBVectorStore:
         Returns:
             List of (chunk, score) tuples
         """
-        if not self.vector_store or not self.chunks:
-            raise ValueError("Vector store not initialized")
+        print(f"🔍 hybrid_search called with k={k}")
+        print(f"   Chunks available: {len(self.chunks) if self.chunks else 0}")
+        print(f"   Vector store initialized: {self.vector_store is not None}")
+
+        # Check chunks first (more important)
+        if not self.chunks or len(self.chunks) == 0:
+            raise ValueError("No chunks loaded. Please upload PDFs first.")
+        
+        # Vector store is needed for searching MongoDB
+        if not self.vector_store:
+            raise ValueError("Vector store wrapper not initialized. This is a loading bug - please restart the server.")
 
         print("🔍 Performing hybrid search (semantic + entity matching)...")
 
@@ -352,8 +358,17 @@ class MongoDBVectorStore:
         """
         Vector similarity search with clean logging
         """
-        if not self.vector_store or not self.chunks:
-            raise ValueError("Vector store not initialized")
+        print(f"🔍 search called with k={k}")
+        print(f"   Chunks available: {len(self.chunks) if self.chunks else 0}")
+        print(f"   Vector store initialized: {self.vector_store is not None}")
+
+        # Check chunks first
+        if not self.chunks or len(self.chunks) == 0:
+            raise ValueError("No chunks loaded. Please upload PDFs first.")
+        
+        # Vector store is needed for MongoDB operations
+        if not self.vector_store:
+            raise ValueError("Vector store wrapper not initialized. This is a loading bug - please restart the server.")
 
         query_vector = query_embedding[0].tolist() if query_embedding.ndim > 1 else query_embedding.tolist()
 
@@ -377,12 +392,6 @@ class MongoDBVectorStore:
             if not index_found:
                 print(f"   ⚠️ WARNING: Index '{self.index_name}' not found!")
                 print(f"   Available indexes: {[idx.get('name') for idx in indexes]}")
-            
-            # Debug: Sample a document to check structure
-            sample_doc = self.collection.find_one({"dummy": {"$ne": True}})
-            if sample_doc:
-                print(f"   ✓ Sample doc has embedding: {len(sample_doc.get('embedding', []))} dimensions")
-                print(f"   ✓ Sample doc metadata keys: {list(sample_doc.get('metadata', {}).keys())}")
             
             pipeline = [
                 {
@@ -438,6 +447,8 @@ class MongoDBVectorStore:
 
         except Exception as e:
             print(f"❌ Error during search: {e}")
+            import traceback
+            traceback.print_exc()
             raise
 
     def get_first_chunk(self) -> Dict[str, Any]:
@@ -455,12 +466,12 @@ class MongoDBVectorStore:
 
             metadata = doc.get("metadata", {})
 
-            # Return in EXACT format matching your example
+            # Return in EXACT format
             chunk_data = {
                 "chunk_id": metadata.get("chunk_id"),
                 "page": metadata.get("page"),
                 "type": metadata.get("type"),
-                "text": doc.get("text", ""),  # This contains enriched text with entities
+                "text": doc.get("text", ""),
                 "metadata": {
                     "age": metadata.get("age", []),
                     "sex": metadata.get("sex", []),
@@ -510,12 +521,17 @@ class MongoDBVectorStore:
         print(f"   Data stored in: {self.db_name}.{self.collection_name}")
 
     def load(self, path: str):
-        """Load vector store from MongoDB"""
+        """
+        Load vector store from MongoDB
+        CRITICAL FIX: Now properly initializes vector_store wrapper
+        """
         print(f"📂 Loading from MongoDB...")
         print(f"   Database: {self.db_name}")
         print(f"   Collection: {self.collection_name}")
 
         doc_count = self.collection.count_documents({"dummy": {"$ne": True}})
+        print(f"   📊 Total documents found: {doc_count}")
+
         if doc_count == 0:
             raise ValueError(
                 f"No documents found in {self.db_name}.{self.collection_name}. "
@@ -527,16 +543,53 @@ class MongoDBVectorStore:
         # Reconstruct chunks
         documents = list(self.collection.find({"dummy": {"$ne": True}}))
 
+        print(f"   📥 Retrieved {len(documents)} documents from MongoDB")
+
         self.chunks = []
-        for doc in documents:
+        for i, doc in enumerate(documents):
             metadata = doc.get("metadata", {})
 
             chunk_id = metadata.get("chunk_id", metadata.get("chunk_index", 0))
+            
+            # Only print progress for first/last few chunks to avoid spam
+            if i < 3 or i >= len(documents) - 3:
+                print(f"   📄 Document {i+1}: chunk_id={chunk_id}, page={metadata.get('page', 'N/A')}")
+
+            # *** CRITICAL FIX: Reconstruct entities from categorized metadata ***
+            # MongoDB stores entities in categorized format (age, sex, sign_symptom, etc.)
+            # We need to convert them back to entity list format for Chunk object
+            
+            reconstructed_entities = []
+            
+            # Map category keys back to their uppercase labels
+            CATEGORY_MAP = {
+                'age': 'AGE',
+                'sex': 'SEX',
+                'biological_structure': 'BIOLOGICAL_STRUCTURE',
+                'sign_symptom': 'SIGN_SYMPTOM',
+                'duration': 'DURATION',
+                'history': 'HISTORY',
+                'family_history': 'FAMILY_HISTORY',
+                'diagnostic_procedure': 'DIAGNOSTIC_PROCEDURE',
+                'disease_disorder': 'DISEASE_DISORDER'
+            }
+            
+            # Extract entities from each category
+            for category_key, category_label in CATEGORY_MAP.items():
+                entity_texts = metadata.get(category_key, [])
+                for entity_text in entity_texts:
+                    # Reconstruct entity in format "text (CATEGORY)"
+                    entity_str = f"{entity_text} ({category_label})"
+                    reconstructed_entities.append(entity_str)
+            
+            # Debug: Show entity reconstruction for first few chunks
+            if i < 2:
+                print(f"   🔍 Chunk {i+1} reconstructed {len(reconstructed_entities)} entities")
 
             from models.data_models import Chunk
             chunk = Chunk(
                 text=doc.get("text", ""),
-                entities=metadata.get("entities", []),
+                entities=reconstructed_entities,  # Use reconstructed entities
                 chunk_id=chunk_id,
                 source_page=metadata.get("page", 0),
                 chunk_type=metadata.get("type", "text")
@@ -544,6 +597,46 @@ class MongoDBVectorStore:
             self.chunks.append(chunk)
 
         print(f"✅ Loaded {len(self.chunks)} chunks")
+        print(f"   ✓ Chunks list type: {type(self.chunks)}")
+        print(f"   ✓ Chunks list length: {len(self.chunks)}")
+
+        if len(self.chunks) == 0:
+            print("⚠️ WARNING: No chunks were reconstructed!")
+        else:
+            print(f"   ✓ First chunk: ID={self.chunks[0].chunk_id}, Page={self.chunks[0].source_page}")
+            print(f"   ✓ Last chunk: ID={self.chunks[-1].chunk_id}, Page={self.chunks[-1].source_page}")
+        
+        # *** CRITICAL FIX: Initialize vector_store after loading chunks ***
+        print(f"   🔧 Initializing LangChain vector store wrapper...")
+        
+        from langchain_core.embeddings import Embeddings
+        
+        class DummyEmbeddings(Embeddings):
+            """Dummy embeddings class for querying (actual embeddings already in MongoDB)"""
+            def __init__(self, dimension):
+                self.dimension = dimension
+            
+            def embed_documents(self, texts: List[str]) -> List[List[float]]:
+                # This should not be called during querying
+                return [[0.0] * self.dimension for _ in texts]
+            
+            def embed_query(self, text: str) -> List[float]:
+                # This will be replaced by actual embedder later
+                return [0.0] * self.dimension
+        
+        # Create LangChain wrapper
+        dummy_embeddings = DummyEmbeddings(self.dimension)
+        
+        self.vector_store = MongoDBAtlasVectorSearch(
+            collection=self.collection,
+            embedding=dummy_embeddings,
+            index_name=self.index_name,
+            text_key="text",
+            embedding_key="embedding"
+        )
+        
+        print(f"   ✅ Vector store wrapper initialized")
+        print(f"   ✅ Ready for querying!")
 
     def close(self):
         """Close MongoDB connection"""
