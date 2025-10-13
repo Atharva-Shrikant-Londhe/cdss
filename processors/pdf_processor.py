@@ -89,18 +89,27 @@ class PDFProcessor:
             else:
                 print(f"      ✓ Extracted {page_text_count} text blocks from page {page_num + 1}")
             
-            # Extract tables
-            tabs = page.find_tables()
-            for table in tabs:
-                try:
-                    df = table.to_pandas()
-                    tables.append({
-                        'page': page_num + 1,
-                        'data': df,
-                        'text': df.to_string()
-                    })
-                except:
-                    pass
+            # Extract tables (with error handling for textpage issues)
+            try:
+                tabs = page.find_tables()
+                for table in tabs:
+                    try:
+                        df = table.to_pandas()
+                        tables.append({
+                            'page': page_num + 1,
+                            'data': df,
+                            'text': df.to_string()
+                        })
+                    except:
+                        pass
+            except ValueError as e:
+                # Skip table extraction if textpage error occurs
+                if "not a textpage" in str(e):
+                    pass  # Silently skip - this is common with certain PDF structures
+                else:
+                    print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
+            except Exception as e:
+                print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
         
         doc.close()
         return text_blocks, tables

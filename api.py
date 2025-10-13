@@ -78,23 +78,33 @@ class UserInfo(BaseModel):
     last_updated: str
 
 def get_or_create_user_id(user_name: str) -> tuple:
+    """
+    Create a new unique user ID for each registration.
+    Even if names are identical, each user gets a unique ID.
+    Users must save their unique_user_id to access their data later.
+    """
+    print(f"📝 Registering user: {user_name}")
     normalized_name = user_name.strip().replace(" ", "_").lower()
-    existing_user = tracking_db.users.find_one({"normalized_name": normalized_name})
     
-    if existing_user:
-        return existing_user["unique_user_id"], False
-    
+    # Always create new user with unique ID
     unique_id = f"{normalized_name}_{str(uuid.uuid4())[:8]}"
-    tracking_db.users.insert_one({
-        "unique_user_id": unique_id,
-        "user_name": user_name,
-        "normalized_name": normalized_name,
-        "pdfs_uploaded": 0,
-        "created_at": datetime.now().isoformat(),
-        "last_updated": datetime.now().isoformat()
-    })
+    print(f"   Generated ID: {unique_id}")
     
-    return unique_id, True
+    try:
+        tracking_db.users.insert_one({
+            "unique_user_id": unique_id,
+            "user_name": user_name,
+            "normalized_name": normalized_name,
+            "pdfs_uploaded": 0,
+            "created_at": datetime.now().isoformat(),
+            "last_updated": datetime.now().isoformat()
+        })
+        print(f"✅ User registered successfully: {unique_id}")
+    except Exception as e:
+        print(f"❌ Error inserting user: {e}")
+        raise
+    
+    return unique_id, True  # Always returns True (new user)
 
 def check_user_pdf_limit(user_id: str) -> tuple:
     user_data = tracking_db.users.find_one({"unique_user_id": user_id})
@@ -547,12 +557,27 @@ async def health_check():
 
 @app.post("/register_user", tags=["User Management"])
 async def register_user(user_name: str = Form(...)):
+    """
+    Register a new user and get a unique user ID.
+    
+    IMPORTANT: Each registration creates a NEW user, even with duplicate names.
+    Save the returned unique_user_id - you'll need it for all operations.
+    
+    Example: Two users named "Dr. Smith" will get different IDs:
+    - dr_smith_a1b2c3d4
+    - dr_smith_e5f6g7h8
+    """
+    print(f"\n{'='*70}")
+    print(f"📥 REGISTER_USER endpoint called")
+    print(f"   Received user_name: '{user_name}'")
+    print(f"{'='*70}")
+    
     try:
         user_id, is_new = get_or_create_user_id(user_name)
         return {
             "unique_user_id": user_id,
             "is_new_user": is_new,
-            "message": f"User {'registered' if is_new else 'found'} successfully"
+            "message": f"User registered successfully. Save your unique_user_id: {user_id}"
         }
     except Exception as e:
         print(f"❌ Error: {e}")
@@ -583,12 +608,27 @@ async def get_user_info(unique_user_id: str):
 @app.post("/ingest/pdf", tags=["Ingestion"])
 async def ingest_pdf(
     file: UploadFile = File(...),
-    user_name: str = Form(...),
+    unique_user_id: str = Form(...),
     background_tasks: BackgroundTasks = None
 ):
-    """Upload single PDF - handles sequential uploads correctly"""
+    """
+    Upload single PDF - handles sequential uploads correctly
+    
+    IMPORTANT: Use the unique_user_id you received from /register_user
+    NOT the user_name!
+    """
     try:
-        user_id, is_new = get_or_create_user_id(user_name)
+        # Verify user exists
+        user_data = tracking_db.users.find_one({"unique_user_id": unique_user_id})
+        if not user_data:
+            raise HTTPException(
+                status_code=404,
+                detail=f"User ID '{unique_user_id}' not found. Please register first using POST /register_user"
+            )
+        
+        user_id = unique_user_id
+        user_name = user_data["user_name"]
+        
         can_upload, current_count, remaining = check_user_pdf_limit(user_id)
         
         if not can_upload:
@@ -633,7 +673,7 @@ async def ingest_pdf(
                 "message": f"PDF upload successful. Processing started.",
                 "job_id": job_id,
                 "unique_user_id": user_id,
-                "is_new_user": is_new,
+                "user_name": user_name,
                 "filename": file.filename,
                 "file_size_bytes": file_size,
                 "pdfs_before_upload": current_count,
@@ -655,12 +695,26 @@ async def ingest_pdf(
 @app.post("/ingest/pdfs", tags=["Ingestion"])
 async def ingest_multiple_pdfs(
     files: List[UploadFile] = File(...),
-    user_name: str = Form(...),
+    unique_user_id: str = Form(...),
     background_tasks: BackgroundTasks = None
 ):
-    """Upload multiple PDFs at once"""
+    """
+    Upload multiple PDFs at once
+    
+    IMPORTANT: Use the unique_user_id you received from /register_user
+    """
     try:
-        user_id, is_new = get_or_create_user_id(user_name)
+        # Verify user exists
+        user_data = tracking_db.users.find_one({"unique_user_id": unique_user_id})
+        if not user_data:
+            raise HTTPException(
+                status_code=404,
+                detail=f"User ID '{unique_user_id}' not found. Please register first."
+            )
+        
+        user_id = unique_user_id
+        user_name = user_data["user_name"]
+        
         can_upload, current_count, remaining = check_user_pdf_limit(user_id)
         
         if len(files) > remaining:
@@ -898,11 +952,16 @@ async def root():
             "multi_pdf_search": True
         },
         "workflow": {
-            "step_1": "POST /register_user - Register or get user ID",
-            "step_2": "POST /ingest/pdf - Upload single PDF (max 3 per user)",
-            "step_2_alt": "POST /ingest/pdfs - Upload multiple PDFs at once",
-            "step_3": "GET /ingest/status/{job_id} - Check processing status",
-            "step_4": "POST /query - Query across ALL your uploaded documents"
+            "step_1": "POST /register_user with user_name → Get unique_user_id (SAVE THIS!)",
+            "step_2": "POST /ingest/pdf with unique_user_id + file → Upload PDF",
+            "step_2_alt": "POST /ingest/pdfs with unique_user_id + files → Upload multiple PDFs",
+            "step_3": "GET /ingest/status/{job_id} → Check processing status",
+            "step_4": "POST /query with unique_user_id + query → Search your documents"
+        },
+        "important_notes": {
+            "user_identification": "Always use unique_user_id (not user_name) for all operations after registration",
+            "duplicate_names": "Multiple users can have the same name - each gets a unique ID",
+            "save_your_id": "Save your unique_user_id - you'll need it for all operations"
         },
         "documentation": "/docs"
     }
