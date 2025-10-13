@@ -17,9 +17,13 @@ class Config:
     EMBEDDING_MODEL: str = "abhinand/MedEmbed-base-v0.1"
     GEMINI_MODEL: str = "gemini-2.5-flash"
     
-    # Chunking Parameters
+    # Chunking Parameters (Semantic Chunking Always Enabled)
     MIN_CHUNK_SIZE: int = 50  # Reduced to support small test PDFs
     MAX_CHUNK_SIZE: int = 1000
+    
+    # Semantic Chunking Configuration
+    SEMANTIC_SIMILARITY_THRESHOLD: float = float(os.getenv("SEMANTIC_SIMILARITY_THRESHOLD", "0.75"))
+    ENTITY_COHERENCE_WEIGHT: float = float(os.getenv("ENTITY_COHERENCE_WEIGHT", "0.3"))
     
     # Retrieval Parameters
     TOP_K_CHUNKS: int = 5
