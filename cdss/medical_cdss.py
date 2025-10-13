@@ -60,9 +60,14 @@ class MedicalCDSS:
         return metadata
     
     def ingest_pdf(self, pdf_path: str):
-        """Complete PDF ingestion pipeline with MongoDB/Hybrid/FAISS support"""
+        """
+        Complete PDF ingestion pipeline with MongoDB/Hybrid/FAISS support
+        Uses semantic chunking for optimal accuracy
+        
+        Args:
+            pdf_path: Path to PDF file
+        """
         from processors.pdf_processor import PDFProcessor
-        from processors.chunker import DynamicChunker
         from processors.entity_extractor import MedicalEntityExtractor, EnhancedChunkProcessor
         from embeddings.medical_embedder import MedicalEmbedder
         
@@ -74,9 +79,9 @@ class MedicalCDSS:
             try:
                 from vectorstore.mongodb_store import MongoDBVectorStore
                 use_mongodb = True
-                print("✓ Using MongoDB Atlas Vector Search")
+                print("âœ“ Using MongoDB Atlas Vector Search")
             except ImportError as e:
-                print(f"⚠️  MongoDB import failed: {e}")
+                print(f"âš ï¸  MongoDB import failed: {e}")
                 print("   Falling back to file-based vector store")
                 use_mongodb = False
         
@@ -85,30 +90,51 @@ class MedicalCDSS:
             try:
                 from vectorstore.hybrid_store import HybridSearchVectorStore
                 use_hybrid = True
-                print("✓ Using Hybrid Search (Dense + Sparse + Entity)")
+                print("âœ“ Using Hybrid Search (Dense + Sparse + Entity)")
             except ImportError:
                 from vectorstore.faiss_store import FAISSVectorStore
                 use_hybrid = False
-                print("✓ Using Dense Search only (FAISS)")
+                print("âœ“ Using Dense Search only (FAISS)")
         
         print("\nStep 1: Extracting text and tables from PDF...")
         pdf_processor = PDFProcessor()
         text_blocks, tables = pdf_processor.extract_text_and_tables(pdf_path)
         
-        print("Step 2: Creating dynamic chunks...")
-        chunker = DynamicChunker(
+        print("Step 2: Creating semantic chunks...")
+        print("   ðŸ§  Using LangChain Semantic Chunking (Bio_ClinicalBERT - medical-optimized)")
+        from processors.semantic_chunker import MedicalSemanticChunker
+        
+        # Convert similarity threshold to percentile (0.75 â†’ 75th percentile)
+        breakpoint_percentile = self.config.SEMANTIC_SIMILARITY_THRESHOLD * 100
+        
+        chunker = MedicalSemanticChunker(
             min_chunk_size=self.config.MIN_CHUNK_SIZE,
-            max_chunk_size=self.config.MAX_CHUNK_SIZE
+            max_chunk_size=self.config.MAX_CHUNK_SIZE,
+            breakpoint_threshold_type="percentile",
+            breakpoint_threshold_amount=breakpoint_percentile
         )
+        
         chunks = chunker.chunk_text(text_blocks, tables)
-        print(f"Created {len(chunks)} chunks")
+        print(f"Created {len(chunks)} semantic chunks")
         
         print("Step 3: Extracting medical entities...")
         self.entity_extractor = MedicalEntityExtractor(self.config.MEDICAL_NER_MODEL)
         chunk_processor = EnhancedChunkProcessor(self.entity_extractor)
-        processed_chunks = chunk_processor.process_chunks(chunks)
         
-        print("Step 4: Creating embeddings...")
+        # Extract PDF name from path and remove UUID prefix
+        import os
+        import re
+        pdf_filename = os.path.basename(pdf_path)
+        
+        # Remove UUID prefix (format: "uuid_originalname.pdf" or "uuid-uuid-uuid-uuid_originalname.pdf")
+        # Match pattern: UUID (with hyphens) followed by underscore
+        pdf_name = re.sub(r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}_', '', pdf_filename)
+        # Also handle short UUID format (8 chars)
+        pdf_name = re.sub(r'^[a-f0-9]{8}_', '', pdf_name)
+        
+        processed_chunks = chunk_processor.process_chunks(chunks, source_name=pdf_name)
+        
+        print("Step 4: Creating embeddings with MedEmbed...")
         self.embedder = MedicalEmbedder(self.config.EMBEDDING_MODEL)
         embeddings = self.embedder.create_embeddings(processed_chunks)
         
@@ -124,18 +150,18 @@ class MedicalCDSS:
             self.vector_store.add_chunks(processed_chunks, embeddings)
             # Set embedding function for queries
             self.vector_store.set_embedding_function(self.embedder)
-            print("✅ MongoDB vector store ready!")
+            print("âœ… MongoDB vector store ready!")
             
         elif use_hybrid:
             self.vector_store = HybridSearchVectorStore(self.embedder.dimension)
             self.vector_store.add_chunks(processed_chunks, embeddings)
-            print("✅ Hybrid search vector store ready!")
+            print("âœ… Hybrid search vector store ready!")
             
         else:
             from vectorstore.faiss_store import FAISSVectorStore
             self.vector_store = FAISSVectorStore(self.embedder.dimension)
             self.vector_store.add_chunks(processed_chunks, embeddings)
-            print("✅ FAISS vector store ready!")
+            print("âœ… FAISS vector store ready!")
         
         print("\n" + "="*70)
         print("PDF INGESTION COMPLETE!")
@@ -152,7 +178,7 @@ class MedicalCDSS:
                 import json
                 print(json.dumps(first_chunk, indent=2, ensure_ascii=False))
             else:
-                print(f"⚠️ {first_chunk['error']}")
+                print(f"âš ï¸ {first_chunk['error']}")
             print("="*70)
     
     def _enrich_query_with_entities(self, user_query: str) -> tuple:
@@ -232,12 +258,15 @@ class MedicalCDSS:
             entities_set.update(chunk.entities)
             
             # Store chunk info for UI display with metadata structure
+            metadata_dict = self._restructure_metadata(chunk.entities)
+            metadata_dict['source'] = chunk.source  # Add source field
+            
             chunks_info.append({
                 'chunk_id': chunk.chunk_id,
                 'page': chunk.source_page,
                 'type': chunk.chunk_type,
                 'text': chunk.text,
-                'metadata': self._restructure_metadata(chunk.entities),
+                'metadata': metadata_dict,
                 'similarity_score': float(score)
             })
         
@@ -378,7 +407,7 @@ IMPORTANT:
             path = self.config.VECTOR_STORE_PATH
         if self.vector_store:
             self.vector_store.save(path)
-            print(f"✅ Vector store saved to {path}")
+            print(f" Vector store saved to {path}")
     
     def load_vector_store(self, path: str = None):
         """Load existing vector store - auto-detects MongoDB/FAISS/Hybrid format"""
@@ -409,7 +438,7 @@ IMPORTANT:
                 )
                 self.vector_store.load(path)
                 self.vector_store.set_embedding_function(self.embedder)
-                print(f"✅ MongoDB vector store loaded")
+                print(f" MongoDB vector store loaded")
                 
                 if hasattr(self.vector_store, 'chunks'):
                     print(f"   Loaded {len(self.vector_store.chunks)} chunks")
@@ -417,7 +446,7 @@ IMPORTANT:
                 return
                 
             except Exception as e:
-                print(f"⚠️  MongoDB load failed: {e}")
+                print(f"  MongoDB load failed: {e}")
                 print("   Falling back to file-based vector store...")
         
         # AUTO-DETECT FILE-BASED FORMAT
@@ -430,7 +459,7 @@ IMPORTANT:
                 from vectorstore.hybrid_store import HybridSearchVectorStore
                 self.vector_store = HybridSearchVectorStore(self.embedder.dimension)
                 self.vector_store.load(path)
-                print(f"✅ Hybrid vector store loaded from {path}")
+                print(f"âœ… Hybrid vector store loaded from {path}")
                 return
             except Exception as e:
                 print(f"Failed to load as Hybrid: {e}")
@@ -441,7 +470,7 @@ IMPORTANT:
             from vectorstore.faiss_store import FAISSVectorStore
             self.vector_store = FAISSVectorStore(self.embedder.dimension)
             self.vector_store.load(path)
-            print(f"✅ FAISS vector store loaded from {path}")
+            print(f"âœ… FAISS vector store loaded from {path}")
             return
         
         # Neither format found
@@ -457,4 +486,4 @@ IMPORTANT:
         """Close connections (especially for MongoDB)"""
         if self.vector_store and hasattr(self.vector_store, 'close'):
             self.vector_store.close()
-            print("✅ Vector store connections closed")
+            print(" Vector store connections closed")

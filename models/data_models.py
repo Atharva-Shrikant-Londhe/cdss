@@ -13,6 +13,7 @@ class Chunk:
     chunk_id: int
     source_page: int
     chunk_type: str  # 'text' or 'table'
+    source: Optional[str] = None  # PDF/book name
 
 @dataclass
 class RetrievalResult:

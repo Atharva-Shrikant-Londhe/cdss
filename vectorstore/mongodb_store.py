@@ -1,9 +1,10 @@
 """
 LangChain MongoDB Atlas Vector Store Implementation for Medical CDSS
-Version: 5.2 - FIXED: Entity reconstruction from categorized metadata
+Version: 5.3 - FIXED: Multi-PDF support with proper chunk list management
 CRITICAL FIXES: 
-  1. Vector store initialization in load() method
-  2. Entity reconstruction from MongoDB categorized metadata
+  1. add_chunks() now EXTENDS existing chunks instead of overwriting
+  2. Proper chunk_index tracking across multiple PDFs
+  3. Entity reconstruction from categorized metadata
 """
 
 import numpy as np
@@ -19,8 +20,7 @@ class MongoDBVectorStore:
     MongoDB Atlas Vector Store with Complete Metadata Structure
     - Stores categorized entities matching query response format
     - Supports hybrid search (semantic + entity matching)
-    - Clean, production-ready logging
-    - FIXED: Proper vector_store initialization after loading
+    - FIXED: Properly handles multiple PDF uploads
     """
 
     def __init__(
@@ -43,7 +43,7 @@ class MongoDBVectorStore:
         self.collection = self.db[collection_name]
 
         self.vector_store = None
-        self.chunks = []
+        self.chunks = []  # Initialize as empty list
         self.embedder = None
 
         print(f"✅ MongoDB Vector Store initialized")
@@ -94,7 +94,7 @@ class MongoDBVectorStore:
         try:
             existing_collections = self.db.list_collection_names()
             if self.collection_name not in existing_collections:
-                print(f"📁 Creating collection: {self.collection_name}")
+                print(f"📂 Creating collection: {self.collection_name}")
                 dummy_doc = {
                     "dummy": True,
                     "text": "initialization",
@@ -138,6 +138,10 @@ class MongoDBVectorStore:
                         {
                             "type": "filter",
                             "path": "metadata.page"
+                        },
+                        {
+                            "type": "filter",
+                            "path": "metadata.source"
                         }
                     ]
                 },
@@ -175,17 +179,29 @@ class MongoDBVectorStore:
     def add_chunks(self, chunks: List, embeddings: np.ndarray):
         """
         Add chunks with embeddings to MongoDB with COMPLETE metadata structure
-        Matches the exact format returned in query responses
+        FIXED: Now EXTENDS existing chunks instead of overwriting
         """
         print(f"📥 Adding {len(chunks)} chunks to MongoDB...")
 
-        self.chunks = chunks
+        # ✅ FIX: EXTEND existing chunks instead of overwriting
+        if not hasattr(self, 'chunks') or self.chunks is None:
+            self.chunks = []
+        
+        # Store starting position for chunk_index
+        starting_chunk_index = len(self.chunks)
+        
+        # Append new chunks to existing list
+        self.chunks.extend(chunks)
+        
+        print(f"   📊 Total chunks after adding: {len(self.chunks)}")
+        print(f"   📊 New chunks range: {starting_chunk_index} to {len(self.chunks)-1}")
+        
         self.ensure_vector_index()
 
         texts = []
         metadatas = []
         embedding_list = embeddings.tolist()
-
+        
         for i, chunk in enumerate(chunks):
             # CRITICAL: Restructure entities into CATEGORIZED format
             categorized_metadata = self._restructure_metadata(chunk.entities)
@@ -196,7 +212,8 @@ class MongoDBVectorStore:
                 "chunk_id": int(chunk.chunk_id),
                 "page": int(chunk.source_page),
                 "type": str(chunk.chunk_type),
-                "chunk_index": i,
+                "chunk_index": starting_chunk_index + i,  # ✅ Use global index
+                "source": str(chunk.source) if chunk.source else None,
 
                 # Entity metadata - CATEGORIZED format
                 "age": categorized_metadata.get("age", []),
@@ -215,12 +232,13 @@ class MongoDBVectorStore:
             metadatas.append(metadata)
 
         # Debug: Check metadata before insertion
-        print(f"💾 Inserting documents with categorized metadata...")
+        print(f"🔍 Inserting documents with categorized metadata...")
         if metadatas:
             sample = metadatas[0]
-            print(f"   📋 Sample metadata (first chunk):")
+            print(f"   📋 Sample metadata (first new chunk):")
             print(f"      - chunk_id: {sample.get('chunk_id')}")
             print(f"      - chunk_index: {sample.get('chunk_index')}")
+            print(f"      - source: {sample.get('source')}")
             print(f"      - page: {sample.get('page')}")
 
         # Direct MongoDB insertion
@@ -239,7 +257,7 @@ class MongoDBVectorStore:
                 self.collection.insert_many(documents_to_insert)
                 print(f"   ✅ Inserted {len(documents_to_insert)} documents directly to MongoDB")
             
-            # Create LangChain wrapper for querying
+            # Create/Update LangChain wrapper for querying
             from langchain_core.embeddings import Embeddings
 
             class PrecomputedEmbeddings(Embeddings):
@@ -268,18 +286,23 @@ class MongoDBVectorStore:
 
             print(f"✅ Successfully added {len(chunks)} chunks to MongoDB Atlas")
 
-            doc_count = self.collection.count_documents({})
+            doc_count = self.collection.count_documents({"dummy": {"$ne": True}})
             print(f"📊 Total documents in collection: {doc_count}")
 
-            # Show sample document structure
-            sample_doc = self.collection.find_one({"dummy": {"$ne": True}})
-            if sample_doc:
-                print("📋 Sample document metadata structure:")
-                metadata = sample_doc.get("metadata", {})
-                print(f"   ✓ chunk_id: {metadata.get('chunk_id')}")
-                print(f"   ✓ page: {metadata.get('page')}")
-                print(f"   ✓ type: {metadata.get('type')}")
-                print(f"   ✓ sign_symptom count: {len(metadata.get('sign_symptom', []))}")
+            # Show source distribution
+            pipeline = [
+                {"$match": {"dummy": {"$ne": True}}},
+                {"$group": {"_id": "$metadata.source", "count": {"$sum": 1}}},
+                {"$sort": {"count": -1}}
+            ]
+            
+            source_stats = list(self.collection.aggregate(pipeline))
+            if source_stats:
+                print(f"   📊 Source Distribution:")
+                for stat in source_stats:
+                    source = stat['_id'] or 'null'
+                    count = stat['count']
+                    print(f"      - {source}: {count} chunks")
 
         except Exception as e:
             print(f"❌ Error adding documents to MongoDB: {e}")
@@ -377,7 +400,7 @@ class MongoDBVectorStore:
 
         try:
             # Debug: Check collection state
-            total_docs = self.collection.count_documents({})
+            total_docs = self.collection.count_documents({"dummy": {"$ne": True}})
             print(f"   📊 Total documents in collection: {total_docs}")
             
             # Debug: Check if index exists
@@ -435,11 +458,14 @@ class MongoDBVectorStore:
                 metadata = doc.get("metadata", {})
                 score = doc.get("score", 0.0)
                 chunk_index = metadata.get("chunk_index")
+                source = metadata.get("source", "unknown")
 
                 if chunk_index is not None and 0 <= chunk_index < len(self.chunks):
                     results.append((self.chunks[chunk_index], score))
+                    if i < 3:  # Log first few results
+                        print(f"   ✓ Doc {i}: chunk_index={chunk_index}, source={source}, score={score:.4f}")
                 else:
-                    print(f"   ⚠️ Doc {i}: chunk_index={chunk_index}, chunks available={len(self.chunks)}")
+                    print(f"   ⚠️ Doc {i}: chunk_index={chunk_index} out of range (0-{len(self.chunks)-1})")
 
             print(f"✅ Successfully retrieved {len(results)} chunks (from {len(docs)} MongoDB docs)")
 
@@ -473,6 +499,7 @@ class MongoDBVectorStore:
                 "type": metadata.get("type"),
                 "text": doc.get("text", ""),
                 "metadata": {
+                    "source": metadata.get("source"),
                     "age": metadata.get("age", []),
                     "sex": metadata.get("sex", []),
                     "biological_structure": metadata.get("biological_structure", []),
@@ -541,7 +568,7 @@ class MongoDBVectorStore:
         print(f"✅ Found {doc_count} documents")
 
         # Reconstruct chunks
-        documents = list(self.collection.find({"dummy": {"$ne": True}}))
+        documents = list(self.collection.find({"dummy": {"$ne": True}}).sort("metadata.chunk_index", 1))
 
         print(f"   📥 Retrieved {len(documents)} documents from MongoDB")
 
@@ -553,7 +580,7 @@ class MongoDBVectorStore:
             
             # Only print progress for first/last few chunks to avoid spam
             if i < 3 or i >= len(documents) - 3:
-                print(f"   📄 Document {i+1}: chunk_id={chunk_id}, page={metadata.get('page', 'N/A')}")
+                print(f"   📄 Document {i+1}: chunk_id={chunk_id}, source={metadata.get('source', 'N/A')}, page={metadata.get('page', 'N/A')}")
 
             # *** CRITICAL FIX: Reconstruct entities from categorized metadata ***
             # MongoDB stores entities in categorized format (age, sex, sign_symptom, etc.)
@@ -584,7 +611,7 @@ class MongoDBVectorStore:
             
             # Debug: Show entity reconstruction for first few chunks
             if i < 2:
-                print(f"   🔍 Chunk {i+1} reconstructed {len(reconstructed_entities)} entities")
+                print(f"      ✓ Reconstructed {len(reconstructed_entities)} entities")
 
             from models.data_models import Chunk
             chunk = Chunk(
@@ -592,19 +619,28 @@ class MongoDBVectorStore:
                 entities=reconstructed_entities,  # Use reconstructed entities
                 chunk_id=chunk_id,
                 source_page=metadata.get("page", 0),
-                chunk_type=metadata.get("type", "text")
+                chunk_type=metadata.get("type", "text"),
+                source=metadata.get("source")  # Preserve source
             )
             self.chunks.append(chunk)
 
         print(f"✅ Loaded {len(self.chunks)} chunks")
-        print(f"   ✓ Chunks list type: {type(self.chunks)}")
-        print(f"   ✓ Chunks list length: {len(self.chunks)}")
-
+        
         if len(self.chunks) == 0:
             print("⚠️ WARNING: No chunks were reconstructed!")
         else:
-            print(f"   ✓ First chunk: ID={self.chunks[0].chunk_id}, Page={self.chunks[0].source_page}")
-            print(f"   ✓ Last chunk: ID={self.chunks[-1].chunk_id}, Page={self.chunks[-1].source_page}")
+            print(f"   ✓ First chunk: ID={self.chunks[0].chunk_id}, Source={self.chunks[0].source}, Page={self.chunks[0].source_page}")
+            print(f"   ✓ Last chunk: ID={self.chunks[-1].chunk_id}, Source={self.chunks[-1].source}, Page={self.chunks[-1].source_page}")
+            
+            # Show source distribution
+            source_counts = {}
+            for chunk in self.chunks:
+                source = chunk.source or "null"
+                source_counts[source] = source_counts.get(source, 0) + 1
+            
+            print(f"   📊 Loaded chunks by source:")
+            for source, count in source_counts.items():
+                print(f"      - {source}: {count} chunks")
         
         # *** CRITICAL FIX: Initialize vector_store after loading chunks ***
         print(f"   🔧 Initializing LangChain vector store wrapper...")
@@ -635,11 +671,11 @@ class MongoDBVectorStore:
             embedding_key="embedding"
         )
         
-        print(f"   ✅ Vector store wrapper initialized")
-        print(f"   ✅ Ready for querying!")
+        print(f"✅ Vector store wrapper initialized")
+        print(f"🚀 Ready for querying!")
 
     def close(self):
         """Close MongoDB connection"""
         if self.client:
             self.client.close()
-            print("🔌 MongoDB connection closed")
+            print("✅ MongoDB connection closed")

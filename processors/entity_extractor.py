@@ -161,8 +161,13 @@ class EnhancedChunkProcessor:
     def __init__(self, entity_extractor: MedicalEntityExtractor):
         self.entity_extractor = entity_extractor
     
-    def process_chunks(self, chunks: List[Dict]) -> List:
-        """Process chunks and extract entities"""
+    def process_chunks(self, chunks: List[Dict], source_name: str = None) -> List:
+        """Process chunks and extract entities
+        
+        Args:
+            chunks: List of chunk dictionaries
+            source_name: Name of the source PDF/book (optional)
+        """
         from models.data_models import Chunk
         
         processed_chunks = []
@@ -182,7 +187,8 @@ class EnhancedChunkProcessor:
                 entities=entities,
                 chunk_id=chunk_data['chunk_id'],
                 source_page=chunk_data['page'],
-                chunk_type=chunk_data['type']
+                chunk_type=chunk_data['type'],
+                source=source_name  # Add source name
             )
             processed_chunks.append(chunk)
         
