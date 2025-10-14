@@ -252,10 +252,8 @@ def process_pdf_background(job_id: str, pdf_path: str, user_id: str, user_name: 
             print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
             
             chunker = MedicalSemanticChunker(
-                min_chunk_size=config.MIN_CHUNK_SIZE,
-                max_chunk_size=config.MAX_CHUNK_SIZE,
-                breakpoint_threshold_type="percentile",
-                breakpoint_threshold_amount=config.SEMANTIC_SIMILARITY_THRESHOLD * 100
+                chunk_size_tokens=512,
+                chunk_overlap_tokens=100
             )
             chunks = chunker.chunk_text(text_blocks, tables)
             
@@ -401,10 +399,8 @@ def process_multiple_pdfs_background(job_id: str, pdf_paths: List[str], user_id:
             cdss.embedder = MedicalEmbedder(config.EMBEDDING_MODEL)
         
         chunker = MedicalSemanticChunker(
-            min_chunk_size=config.MIN_CHUNK_SIZE,
-            max_chunk_size=config.MAX_CHUNK_SIZE,
-            breakpoint_threshold_type="percentile",
-            breakpoint_threshold_amount=config.SEMANTIC_SIMILARITY_THRESHOLD * 100
+            chunk_size_tokens=512,
+            chunk_overlap_tokens=100
         )
         chunk_processor = EnhancedChunkProcessor(cdss.entity_extractor)
 

@@ -1,69 +1,73 @@
 """
-Semantic Chunking for Medical Documents using LangChain
-Uses Bio_ClinicalBERT for medical-optimized chunking, MedEmbed for final embeddings
+Recursive Chunking for Medical Documents using LangChain
+Uses RecursiveCharacterTextSplitter with token-based splitting
 """
 
 import re
 from typing import List, Dict
-from langchain_experimental.text_splitter import SemanticChunker as LangChainSemanticChunker
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+import tiktoken
 
 
 class MedicalSemanticChunker:
     """
-    Semantic chunking optimized for medical documents
-    Uses LangChain's SemanticChunker with Bio_ClinicalBERT
+    Recursive chunking optimized for medical documents
+    Uses LangChain's RecursiveCharacterTextSplitter with token-based splitting
     
     Strategy:
-    - Bio_ClinicalBERT (384-dim) for finding semantic boundaries
-      * Trained on MIMIC-III clinical notes
-      * Better medical context understanding than generic models
-      * Fast and CPU-friendly
-    - MedEmbed (768-dim) used later for final chunk embeddings (retrieval)
-    - Optimal balance of speed and medical accuracy
+    - Token-based splitting (512 tokens per chunk, 100 token overlap)
+    - Recursive splitting at natural boundaries (paragraphs, sentences, words)
+    - Fast and memory-efficient
+    - No embedding model needed for chunking
     
     Features:
-    - Semantic similarity-based boundaries
-    - Respects medical document structure
-    - LangChain integration for robustness
+    - Token-aware chunking (prevents token overflow in LLMs)
+    - Respects document structure (paragraphs, sentences)
+    - Configurable overlap for context preservation
+    - Fast processing for large documents
     """
     
     def __init__(
         self,
         min_chunk_size: int = 200,
         max_chunk_size: int = 1000,
-        breakpoint_threshold_type: str = "percentile",
-        breakpoint_threshold_amount: float = 75
+        chunk_size_tokens: int = 512,
+        chunk_overlap_tokens: int = 100,
+        encoding_name: str = "cl100k_base"
     ):
         """
         Args:
-            min_chunk_size: Minimum characters per chunk
-            max_chunk_size: Maximum characters per chunk
-            breakpoint_threshold_type: "percentile", "standard_deviation", or "interquartile"
-            breakpoint_threshold_amount: Threshold value (e.g., 75 for 75th percentile)
+            min_chunk_size: Minimum characters per chunk (legacy, not used in token mode)
+            max_chunk_size: Maximum characters per chunk (legacy, not used in token mode)
+            chunk_size_tokens: Target chunk size in tokens (default: 512)
+            chunk_overlap_tokens: Overlap between chunks in tokens (default: 100)
+            encoding_name: Tokenizer encoding (default: cl100k_base for GPT-4)
         """
         self.min_chunk_size = min_chunk_size
         self.max_chunk_size = max_chunk_size
+        self.chunk_size_tokens = chunk_size_tokens
+        self.chunk_overlap_tokens = chunk_overlap_tokens
         
-        # Use medical-specific embeddings for chunking (Bio_ClinicalBERT)
-        print("✓ Initializing semantic chunker with Bio_ClinicalBERT (medical-optimized)")
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name="emilyalsentzer/Bio_ClinicalBERT",
-            model_kwargs={'device': 'cpu'},
-            encode_kwargs={'normalize_embeddings': True}
-        )
+        # Initialize tokenizer
+        print(f"✓ Initializing recursive chunker with {chunk_size_tokens} tokens, {chunk_overlap_tokens} overlap")
+        try:
+            self.tokenizer = tiktoken.get_encoding(encoding_name)
+        except:
+            print(f"   ⚠️ Could not load {encoding_name}, using cl100k_base")
+            self.tokenizer = tiktoken.get_encoding("cl100k_base")
         
-        # Initialize LangChain's SemanticChunker
-        self.langchain_chunker = LangChainSemanticChunker(
-            embeddings=self.embeddings,
-            breakpoint_threshold_type=breakpoint_threshold_type,
-            breakpoint_threshold_amount=breakpoint_threshold_amount
+        # Initialize LangChain's RecursiveCharacterTextSplitter
+        self.text_splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
+            encoding_name=encoding_name,
+            chunk_size=chunk_size_tokens,
+            chunk_overlap=chunk_overlap_tokens,
+            separators=["\n\n", "\n", ". ", " ", ""]
         )
-        print("✓ Semantic chunker ready with Bio_ClinicalBERT (384-dim, CPU-optimized)")
+        print(f"✓ Recursive chunker ready (token-based, fast, no embeddings needed)")
     
     def chunk_text(self, text_blocks: List[Dict], tables: List[Dict]) -> List[Dict]:
         """
-        Create semantic chunks from text blocks and tables using LangChain
+        Create recursive chunks from text blocks and tables using token-based splitting
         
         Args:
             text_blocks: List of text blocks with page info
@@ -72,7 +76,7 @@ class MedicalSemanticChunker:
         Returns:
             List of chunk dictionaries
         """
-        print(f"   🧠 Semantic chunking: {len(text_blocks)} blocks, {len(tables)} tables")
+        print(f"   🧠 Recursive chunking: {len(text_blocks)} blocks, {len(tables)} tables")
         
         chunks = []
         chunk_id = 0
@@ -94,10 +98,12 @@ class MedicalSemanticChunker:
             print("   ⚠️ No text extracted")
             return chunks
         
-        # Use LangChain's SemanticChunker to split the text
-        print(f"   📝 Processing {len(full_text)} characters with LangChain SemanticChunker...")
-        langchain_chunks = self.langchain_chunker.split_text(full_text)
-        print(f"   🔍 LangChain created {len(langchain_chunks)} initial chunks")
+        total_chars = len(full_text)
+        print(f"   📝 Processing {total_chars} characters with RecursiveCharacterTextSplitter...")
+        
+        # Use LangChain's RecursiveCharacterTextSplitter
+        langchain_chunks = self.text_splitter.split_text(full_text)
+        print(f"   🔍 Created {len(langchain_chunks)} chunks ({self.chunk_size_tokens} tokens each, {self.chunk_overlap_tokens} overlap)")
         
         # Convert LangChain chunks to our format with page info
         for chunk_text in langchain_chunks:
@@ -113,29 +119,14 @@ class MedicalSemanticChunker:
                     chunk_page = marker['page']
                     break
             
-            # Enforce size limits
-            if len(chunk_text) > self.max_chunk_size:
-                # Split large chunks
-                sub_chunks = self._split_large_chunk(chunk_text, self.max_chunk_size)
-                for sub_chunk in sub_chunks:
-                    if len(sub_chunk.strip()) >= self.min_chunk_size or len(chunks) == 0:
-                        chunks.append({
-                            'chunk_id': chunk_id,
-                            'text': sub_chunk.strip(),
-                            'page': chunk_page,
-                            'type': 'text'
-                        })
-                        chunk_id += 1
-            else:
-                # Add chunk if it meets minimum size
-                if len(chunk_text.strip()) >= self.min_chunk_size or len(chunks) == 0:
-                    chunks.append({
-                        'chunk_id': chunk_id,
-                        'text': chunk_text.strip(),
-                        'page': chunk_page,
-                        'type': 'text'
-                    })
-                    chunk_id += 1
+            # Add chunk (RecursiveCharacterTextSplitter handles size automatically)
+            chunks.append({
+                'chunk_id': chunk_id,
+                'text': chunk_text.strip(),
+                'page': chunk_page,
+                'type': 'text'
+            })
+            chunk_id += 1
         
         # Add tables as separate chunks
         for table in tables:
@@ -147,26 +138,8 @@ class MedicalSemanticChunker:
             })
             chunk_id += 1
         
-        print(f"   ✅ Created {len(chunks)} semantic chunks")
+        print(f"   ✅ Created {len(chunks)} recursive chunks")
         return chunks
-    
-    def _split_large_chunk(self, text: str, max_size: int) -> List[str]:
-        """Split a large chunk into smaller pieces at sentence boundaries"""
-        sentences = re.split(r'(?<=[.!?])\s+', text)
-        sub_chunks = []
-        current = ""
-        
-        for sentence in sentences:
-            if len(current) + len(sentence) > max_size and current:
-                sub_chunks.append(current)
-                current = sentence
-            else:
-                current += " " + sentence if current else sentence
-        
-        if current:
-            sub_chunks.append(current)
-        
-        return sub_chunks
 
 
 # Alias for backward compatibility

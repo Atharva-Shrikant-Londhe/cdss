@@ -136,22 +136,17 @@ class MedicalCDSS:
         doc.close()
         print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
         
-        print("Step 2: Creating semantic chunks...")
-        print("   ðŸ§  Using LangChain Semantic Chunking (Bio_ClinicalBERT - medical-optimized)")
+        print("Step 2: Creating recursive chunks...")
+        print("   📝 Using Recursive Character Text Splitter (512 tokens, 100 overlap)")
         from processors.semantic_chunker import MedicalSemanticChunker
         
-        # Convert similarity threshold to percentile (0.75 â†’ 75th percentile)
-        breakpoint_percentile = self.config.SEMANTIC_SIMILARITY_THRESHOLD * 100
-        
         chunker = MedicalSemanticChunker(
-            min_chunk_size=self.config.MIN_CHUNK_SIZE,
-            max_chunk_size=self.config.MAX_CHUNK_SIZE,
-            breakpoint_threshold_type="percentile",
-            breakpoint_threshold_amount=breakpoint_percentile
+            chunk_size_tokens=512,
+            chunk_overlap_tokens=100
         )
         
         chunks = chunker.chunk_text(text_blocks, tables)
-        print(f"Created {len(chunks)} semantic chunks")
+        print(f"Created {len(chunks)} recursive chunks")
         
         print("Step 3: Extracting medical entities...")
         self.entity_extractor = MedicalEntityExtractor(self.config.MEDICAL_NER_MODEL)
