@@ -5,8 +5,8 @@ Uses RecursiveCharacterTextSplitter with token-based splitting
 
 import re
 from typing import List, Dict
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-import tiktoken
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain.schema import Document
 
 
 class MedicalSemanticChunker:
@@ -31,39 +31,31 @@ class MedicalSemanticChunker:
         self,
         min_chunk_size: int = 200,
         max_chunk_size: int = 1000,
-        chunk_size_tokens: int = 512,
-        chunk_overlap_tokens: int = 100,
-        encoding_name: str = "cl100k_base"
+        chunk_size: int = 512,
+        chunk_overlap: int = 100
     ):
         """
         Args:
-            min_chunk_size: Minimum characters per chunk (legacy, not used in token mode)
-            max_chunk_size: Maximum characters per chunk (legacy, not used in token mode)
-            chunk_size_tokens: Target chunk size in tokens (default: 512)
-            chunk_overlap_tokens: Overlap between chunks in tokens (default: 100)
-            encoding_name: Tokenizer encoding (default: cl100k_base for GPT-4)
+            min_chunk_size: Minimum characters per chunk (legacy, not used)
+            max_chunk_size: Maximum characters per chunk (legacy, not used)
+            chunk_size: Target chunk size in characters (default: 512)
+            chunk_overlap: Overlap between chunks in characters (default: 100)
         """
         self.min_chunk_size = min_chunk_size
         self.max_chunk_size = max_chunk_size
-        self.chunk_size_tokens = chunk_size_tokens
-        self.chunk_overlap_tokens = chunk_overlap_tokens
-        
-        # Initialize tokenizer
-        print(f"✓ Initializing recursive chunker with {chunk_size_tokens} tokens, {chunk_overlap_tokens} overlap")
-        try:
-            self.tokenizer = tiktoken.get_encoding(encoding_name)
-        except:
-            print(f"   ⚠️ Could not load {encoding_name}, using cl100k_base")
-            self.tokenizer = tiktoken.get_encoding("cl100k_base")
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
         
         # Initialize LangChain's RecursiveCharacterTextSplitter
-        self.text_splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
-            encoding_name=encoding_name,
-            chunk_size=chunk_size_tokens,
-            chunk_overlap=chunk_overlap_tokens,
+        print(f"✓ Initializing recursive chunker with {chunk_size} chunk size, {chunk_overlap} overlap")
+        self.text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            length_function=len,
+            is_separator_regex=False,
             separators=["\n\n", "\n", ". ", " ", ""]
         )
-        print(f"✓ Recursive chunker ready (token-based, fast, no embeddings needed)")
+        print(f"✓ Recursive chunker ready (character-based, fast, no embeddings needed)")
     
     def chunk_text(self, text_blocks: List[Dict], tables: List[Dict]) -> List[Dict]:
         """
@@ -81,49 +73,35 @@ class MedicalSemanticChunker:
         chunks = []
         chunk_id = 0
         
-        # Combine all text blocks into a single document with page markers
-        full_text = ""
-        page_markers = []  # Track where each page starts
-        
+        # Convert text_blocks to LangChain Documents
+        documents = []
         for block in text_blocks:
-            page_start = len(full_text)
-            page_markers.append({
-                'page': block['page'],
-                'start': page_start,
-                'end': page_start + len(block['text'])
-            })
-            full_text += block['text'] + "\n\n"
+            doc = Document(
+                page_content=block['text'],
+                metadata={'page': block['page']}
+            )
+            documents.append(doc)
         
-        if not full_text.strip():
+        if not documents:
             print("   ⚠️ No text extracted")
             return chunks
         
-        total_chars = len(full_text)
+        total_chars = sum(len(doc.page_content) for doc in documents)
         print(f"   📝 Processing {total_chars} characters with RecursiveCharacterTextSplitter...")
         
-        # Use LangChain's RecursiveCharacterTextSplitter
-        langchain_chunks = self.text_splitter.split_text(full_text)
-        print(f"   🔍 Created {len(langchain_chunks)} chunks ({self.chunk_size_tokens} tokens each, {self.chunk_overlap_tokens} overlap)")
+        # Use LangChain's split_documents (preserves metadata)
+        langchain_chunks = self.text_splitter.split_documents(documents)
+        print(f"   🔍 Created {len(langchain_chunks)} chunks ({self.chunk_size} size, {self.chunk_overlap} overlap)")
         
-        # Convert LangChain chunks to our format with page info
-        for chunk_text in langchain_chunks:
-            if not chunk_text.strip():
+        # Convert LangChain Documents to our format
+        for doc in langchain_chunks:
+            if not doc.page_content.strip():
                 continue
             
-            # Find which page this chunk belongs to
-            chunk_start = full_text.find(chunk_text)
-            chunk_page = 1  # Default
-            
-            for marker in page_markers:
-                if marker['start'] <= chunk_start < marker['end']:
-                    chunk_page = marker['page']
-                    break
-            
-            # Add chunk (RecursiveCharacterTextSplitter handles size automatically)
             chunks.append({
                 'chunk_id': chunk_id,
-                'text': chunk_text.strip(),
-                'page': chunk_page,
+                'text': doc.page_content.strip(),
+                'page': doc.metadata.get('page', 1),
                 'type': 'text'
             })
             chunk_id += 1

@@ -141,8 +141,8 @@ class MedicalCDSS:
         from processors.semantic_chunker import MedicalSemanticChunker
         
         chunker = MedicalSemanticChunker(
-            chunk_size_tokens=512,
-            chunk_overlap_tokens=100
+            chunk_size=512,
+            chunk_overlap=100
         )
         
         chunks = chunker.chunk_text(text_blocks, tables)

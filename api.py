@@ -252,8 +252,8 @@ def process_pdf_background(job_id: str, pdf_path: str, user_id: str, user_name: 
             print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
             
             chunker = MedicalSemanticChunker(
-                chunk_size_tokens=512,
-                chunk_overlap_tokens=100
+                chunk_size=512,
+                chunk_overlap=100
             )
             chunks = chunker.chunk_text(text_blocks, tables)
             
@@ -399,8 +399,8 @@ def process_multiple_pdfs_background(job_id: str, pdf_paths: List[str], user_id:
             cdss.embedder = MedicalEmbedder(config.EMBEDDING_MODEL)
         
         chunker = MedicalSemanticChunker(
-            chunk_size_tokens=512,
-            chunk_overlap_tokens=100
+            chunk_size=512,
+            chunk_overlap=100
         )
         chunk_processor = EnhancedChunkProcessor(cdss.entity_extractor)
 
@@ -671,15 +671,15 @@ async def get_user_info(unique_user_id: str):
 
 @app.post("/ingest/pdf", tags=["Ingestion"])
 async def ingest_pdf(
-    file: UploadFile = File(...),
+    file: List[UploadFile] = File(...),
     unique_user_id: str = Form(...),
     background_tasks: BackgroundTasks = None
 ):
     """
-    Upload single PDF - handles sequential uploads correctly
+    Upload single or multiple PDFs - unified endpoint
     
     IMPORTANT: Use the unique_user_id you received from /register_user
-    NOT the user_name!
+    Supports both single file and multiple files in one request
     """
     try:
         # Verify user exists
@@ -695,113 +695,36 @@ async def ingest_pdf(
         
         can_upload, current_count, remaining = check_user_pdf_limit(user_id)
         
-        if not can_upload:
-            raise HTTPException(
-                status_code=403,
-                detail=f"PDF limit reached. Maximum {MAX_PDFS_PER_USER} PDFs allowed."
-            )
+        # Handle both single file and multiple files
+        files = file if isinstance(file, list) else [file]
         
-        if not file.filename.endswith('.pdf'):
-            raise HTTPException(status_code=400, detail="Only PDF files supported")
-        
-        unique_filename = f"{uuid.uuid4()}_{file.filename}"
-        pdf_path = f"data/pdfs/{unique_filename}"
-        
-        with open(pdf_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        
-        file_size = os.path.getsize(pdf_path)
-        if file_size > 500 * 1024 * 1024:
-            os.remove(pdf_path)
-            raise HTTPException(status_code=400, detail="File too large. Max 500MB")
-        
-        job_id = str(uuid.uuid4())
-        
-        processing_jobs[job_id] = {
-            "status": "queued",
-            "message": f"PDF upload successful for '{user_name}'",
-            "filename": file.filename,
-            "file_size_bytes": file_size,
-            "user_name": user_name,
-            "unique_user_id": user_id,
-            "current_pdf_count": current_count,
-            "remaining_pdfs": remaining - 1,
-            "timestamp": datetime.now().isoformat()
-        }
-        
-        background_tasks.add_task(process_pdf_background, job_id, pdf_path, user_id, user_name)
-        
-        return JSONResponse(
-            status_code=202,
-            content={
-                "message": f"PDF upload successful. Processing started.",
-                "job_id": job_id,
-                "unique_user_id": user_id,
-                "user_name": user_name,
-                "filename": file.filename,
-                "file_size_bytes": file_size,
-                "pdfs_before_upload": current_count,
-                "pdfs_after_upload": current_count + 1,
-                "remaining_pdfs": remaining - 1,
-                "max_pdfs_allowed": MAX_PDFS_PER_USER,
-                "status_check_url": f"/ingest/status/{job_id}",
-                "timestamp": datetime.now().isoformat()
-            }
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"❌ Error: {e}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/ingest/pdfs", tags=["Ingestion"])
-async def ingest_multiple_pdfs(
-    files: List[UploadFile] = File(...),
-    unique_user_id: str = Form(...),
-    background_tasks: BackgroundTasks = None
-):
-    """
-    Upload multiple PDFs at once
-    
-    IMPORTANT: Use the unique_user_id you received from /register_user
-    """
-    try:
-        # Verify user exists
-        user_data = tracking_db.users.find_one({"unique_user_id": unique_user_id})
-        if not user_data:
-            raise HTTPException(
-                status_code=404,
-                detail=f"User ID '{unique_user_id}' not found. Please register first."
-            )
-        
-        user_id = unique_user_id
-        user_name = user_data["user_name"]
-        
-        can_upload, current_count, remaining = check_user_pdf_limit(user_id)
+        # Debug logging
+        print(f"📥 Received {len(files)} file(s)")
+        for i, f in enumerate(files):
+            print(f"   File {i+1}: {f.filename}")
         
         if len(files) > remaining:
             raise HTTPException(
                 status_code=403,
-                detail=f"Cannot upload {len(files)} PDFs. Only {remaining} slots remaining."
+                detail=f"Cannot upload {len(files)} PDFs. Only {remaining} slots remaining (max {MAX_PDFS_PER_USER} total)."
             )
         
         if len(files) == 0:
             raise HTTPException(status_code=400, detail="No files provided")
         
+        # Process all files
         pdf_paths = []
         uploaded_files = []
         
-        for file in files:
-            if not file.filename.endswith('.pdf'):
+        for f in files:
+            if not f.filename.endswith('.pdf'):
                 continue
             
-            unique_filename = f"{uuid.uuid4()}_{file.filename}"
+            unique_filename = f"{uuid.uuid4()}_{f.filename}"
             pdf_path = f"data/pdfs/{unique_filename}"
             
             with open(pdf_path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
+                shutil.copyfileobj(f.file, buffer)
             
             file_size = os.path.getsize(pdf_path)
             if file_size > 500 * 1024 * 1024:
@@ -810,7 +733,7 @@ async def ingest_multiple_pdfs(
             
             pdf_paths.append(pdf_path)
             uploaded_files.append({
-                "filename": file.filename,
+                "filename": f.filename,
                 "file_size_bytes": file_size
             })
         
@@ -821,26 +744,30 @@ async def ingest_multiple_pdfs(
         
         processing_jobs[job_id] = {
             "status": "queued",
-            "message": f"Multiple PDF upload successful",
+            "message": f"PDF upload successful for '{user_name}'",
+            "files_count": len(pdf_paths),
             "user_name": user_name,
             "unique_user_id": user_id,
-            "files_count": len(pdf_paths),
             "timestamp": datetime.now().isoformat()
         }
         
-        background_tasks.add_task(process_multiple_pdfs_background, job_id, pdf_paths, user_id, user_name)
+        # Use appropriate background task based on number of files
+        if len(pdf_paths) == 1:
+            background_tasks.add_task(process_pdf_background, job_id, pdf_paths[0], user_id, user_name)
+        else:
+            background_tasks.add_task(process_multiple_pdfs_background, job_id, pdf_paths, user_id, user_name)
         
         return JSONResponse(
             status_code=202,
             content={
-                "message": f"Successfully uploaded {len(pdf_paths)} PDFs. Processing started.",
+                "message": f"Successfully uploaded {len(pdf_paths)} PDF(s). Processing started.",
+                "job_id": job_id,
                 "unique_user_id": user_id,
-                "is_new_user": is_new,
+                "user_name": user_name,
                 "files_uploaded": len(pdf_paths),
                 "uploaded_files": uploaded_files,
-                "job_id": job_id,
                 "pdfs_before_upload": current_count,
-                "pdfs_after_processing": current_count + len(pdf_paths),
+                "pdfs_after_upload": current_count + len(pdf_paths),
                 "remaining_pdfs": remaining - len(pdf_paths),
                 "max_pdfs_allowed": MAX_PDFS_PER_USER,
                 "status_check_url": f"/ingest/status/{job_id}",
@@ -854,6 +781,20 @@ async def ingest_multiple_pdfs(
         print(f"❌ Error: {e}")
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/ingest/pdfs", tags=["Ingestion"], deprecated=True)
+async def ingest_multiple_pdfs(
+    files: List[UploadFile] = File(...),
+    unique_user_id: str = Form(...),
+    background_tasks: BackgroundTasks = None
+):
+    """
+    DEPRECATED: Use /ingest/pdf instead (supports both single and multiple files)
+    
+    This endpoint redirects to /ingest/pdf for backward compatibility
+    """
+    # Simply redirect to the unified endpoint
+    return await ingest_pdf(files, unique_user_id, background_tasks)
 
 @app.get("/ingest/status/{job_id}", tags=["Ingestion"])
 async def check_job_status(job_id: str):

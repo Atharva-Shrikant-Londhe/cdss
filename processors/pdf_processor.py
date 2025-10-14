@@ -116,7 +116,7 @@ class PDFProcessor(BaseLoader):
         return text_blocks, tables
     
     def _extract_page_with_columns(self, page) -> str:
-        """Extract text from page with proper column detection"""
+        """Extract text from page with proper column detection and OCR fallback"""
         # Get text blocks with position information
         blocks = page.get_text("dict")
         
@@ -140,6 +140,39 @@ class PDFProcessor(BaseLoader):
                         "y": block_bbox[1],
                         "bbox": block_bbox
                     })
+        
+        # If no text found, try OCR (for scanned/image PDFs)
+        if not text_blocks and OCR_AVAILABLE:
+            page_num = page.number
+            print(f"      🔍 No text found, attempting OCR on page {page_num + 1}...")
+            try:
+                global OCR_READER
+                # Initialize EasyOCR reader on first use (lazy loading)
+                if OCR_READER is None:
+                    print(f"      📥 Initializing EasyOCR (first time only)...")
+                    OCR_READER = easyocr.Reader(['en'], gpu=False)
+                
+                # Convert page to image
+                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))  # 2x zoom for better OCR
+                img_bytes = pix.tobytes("png")
+                
+                # Perform OCR with EasyOCR
+                import numpy as np
+                from PIL import Image
+                import io
+                img = Image.open(io.BytesIO(img_bytes))
+                img_array = np.array(img)
+                
+                results = OCR_READER.readtext(img_array)
+                
+                # Combine all detected text
+                ocr_text = " ".join([text for (bbox, text, prob) in results])
+                
+                if ocr_text.strip():
+                    print(f"      ✓ OCR extracted {len(ocr_text)} characters from page {page_num + 1}")
+                    return ocr_text
+            except Exception as e:
+                print(f"      ⚠️ OCR failed on page {page_num + 1}: {e}")
         
         # Sort blocks by reading order (columns, then top-to-bottom)
         sorted_blocks = self._sort_by_reading_order(text_blocks)
