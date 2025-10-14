@@ -6,6 +6,7 @@ Enhanced Query Processing with Entity Extraction
 import re
 import json
 import os
+import fitz  # PyMuPDF for table extraction
 import google.generativeai as genai
 from typing import Dict, Any, List
 
@@ -97,8 +98,43 @@ class MedicalCDSS:
                 print("âœ“ Using Dense Search only (FAISS)")
         
         print("\nStep 1: Extracting text and tables from PDF...")
-        pdf_processor = PDFProcessor()
-        text_blocks, tables = pdf_processor.extract_text_and_tables(pdf_path)
+        # Use new LangChain-based multi-column extraction
+        pdf_processor = PDFProcessor(file_path=pdf_path)
+        langchain_documents = pdf_processor.load()
+        
+        # Convert LangChain Documents to text_blocks format for semantic chunker
+        text_blocks = []
+        for doc in langchain_documents:
+            text_blocks.append({
+                'page': doc.metadata['page'],
+                'text': doc.page_content,
+                'bbox': (0, 0, 0, 0)  # Not needed for semantic chunking
+            })
+        
+        # Extract tables separately (using PyMuPDF)
+        tables = []
+        doc = fitz.open(pdf_path)
+        for page_num, page in enumerate(doc):
+            try:
+                tabs = page.find_tables()
+                for table in tabs:
+                    try:
+                        df = table.to_pandas()
+                        tables.append({
+                            'page': page_num + 1,
+                            'data': df,
+                            'text': df.to_string()
+                        })
+                    except:
+                        pass
+            except ValueError as e:
+                # Skip table extraction if textpage error occurs
+                if "not a textpage" not in str(e):
+                    print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
+            except Exception as e:
+                pass
+        doc.close()
+        print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
         
         print("Step 2: Creating semantic chunks...")
         print("   ðŸ§  Using LangChain Semantic Chunking (Bio_ClinicalBERT - medical-optimized)")

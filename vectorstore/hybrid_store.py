@@ -249,8 +249,43 @@ class MedicalCDSSWithHybridSearch:
         from embeddings.medical_embedder import MedicalEmbedder
         
         print("Step 1: Extracting text and tables from PDF...")
-        pdf_processor = PDFProcessor()
-        text_blocks, tables = pdf_processor.extract_text_and_tables(pdf_path)
+        # Use LangChain multi-column extraction
+        pdf_processor = PDFProcessor(file_path=pdf_path)
+        langchain_documents = pdf_processor.load()
+        
+        # Convert to text_blocks
+        text_blocks = []
+        for doc in langchain_documents:
+            text_blocks.append({
+                'page': doc.metadata['page'],
+                'text': doc.page_content,
+                'bbox': (0, 0, 0, 0)
+            })
+        
+        # Extract tables
+        import fitz
+        tables = []
+        doc = fitz.open(pdf_path)
+        for page_num, page in enumerate(doc):
+            try:
+                tabs = page.find_tables()
+                for table in tabs:
+                    try:
+                        df = table.to_pandas()
+                        tables.append({
+                            'page': page_num + 1,
+                            'data': df,
+                            'text': df.to_string()
+                        })
+                    except:
+                        pass
+            except ValueError as e:
+                if "not a textpage" not in str(e):
+                    print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
+            except:
+                pass
+        doc.close()
+        print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
         
         print("Step 2: Creating dynamic chunks...")
         chunker = DynamicChunker(

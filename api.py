@@ -213,9 +213,43 @@ def process_pdf_background(job_id: str, pdf_path: str, user_id: str, user_name: 
             pdf_name = re.sub(r'^[a-f0-9]{8}_', '', pdf_name)
             print(f"   📖 Source Name: '{pdf_name}'")
             
-            # Process new PDF
-            pdf_processor = PDFProcessor()
-            text_blocks, tables = pdf_processor.extract_text_and_tables(pdf_path)
+            # Process new PDF with LangChain multi-column extraction
+            pdf_processor = PDFProcessor(file_path=pdf_path)
+            langchain_documents = pdf_processor.load()
+            
+            # Convert to text_blocks format
+            text_blocks = []
+            for doc in langchain_documents:
+                text_blocks.append({
+                    'page': doc.metadata['page'],
+                    'text': doc.page_content,
+                    'bbox': (0, 0, 0, 0)
+                })
+            
+            # Extract tables separately
+            import fitz
+            tables = []
+            doc = fitz.open(pdf_path)
+            for page_num, page in enumerate(doc):
+                try:
+                    tabs = page.find_tables()
+                    for table in tabs:
+                        try:
+                            df = table.to_pandas()
+                            tables.append({
+                                'page': page_num + 1,
+                                'data': df,
+                                'text': df.to_string()
+                            })
+                        except:
+                            pass
+                except ValueError as e:
+                    if "not a textpage" not in str(e):
+                        print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
+                except:
+                    pass
+            doc.close()
+            print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
             
             chunker = MedicalSemanticChunker(
                 min_chunk_size=config.MIN_CHUNK_SIZE,
@@ -366,7 +400,6 @@ def process_multiple_pdfs_background(job_id: str, pdf_paths: List[str], user_id:
         if not cdss.embedder:
             cdss.embedder = MedicalEmbedder(config.EMBEDDING_MODEL)
         
-        pdf_processor = PDFProcessor()
         chunker = MedicalSemanticChunker(
             min_chunk_size=config.MIN_CHUNK_SIZE,
             max_chunk_size=config.MAX_CHUNK_SIZE,
@@ -387,8 +420,43 @@ def process_multiple_pdfs_background(job_id: str, pdf_paths: List[str], user_id:
                 pdf_name = re.sub(r'^[a-f0-9]{8}_', '', pdf_name)
                 print(f"   📖 Source Name: '{pdf_name}'")
                 
-                # Process
-                text_blocks, tables = pdf_processor.extract_text_and_tables(pdf_path)
+                # Process with LangChain multi-column extraction
+                pdf_processor = PDFProcessor(file_path=pdf_path)
+                langchain_documents = pdf_processor.load()
+                
+                # Convert to text_blocks
+                text_blocks = []
+                for doc in langchain_documents:
+                    text_blocks.append({
+                        'page': doc.metadata['page'],
+                        'text': doc.page_content,
+                        'bbox': (0, 0, 0, 0)
+                    })
+                
+                # Extract tables
+                import fitz
+                tables = []
+                doc = fitz.open(pdf_path)
+                for page_num, page in enumerate(doc):
+                    try:
+                        tabs = page.find_tables()
+                        for table in tabs:
+                            try:
+                                df = table.to_pandas()
+                                tables.append({
+                                    'page': page_num + 1,
+                                    'data': df,
+                                    'text': df.to_string()
+                                })
+                            except:
+                                pass
+                    except ValueError as e:
+                        if "not a textpage" not in str(e):
+                            print(f"      ⚠️ Table extraction failed on page {page_num + 1}: {e}")
+                    except:
+                        pass
+                doc.close()
+                print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
                 chunks = chunker.chunk_text(text_blocks, tables)
                 processed_chunks = chunk_processor.process_chunks(chunks, source_name=pdf_name)
                 embeddings = cdss.embedder.create_embeddings(processed_chunks)
@@ -971,6 +1039,6 @@ if __name__ == "__main__":
         "api:app",
         host="0.0.0.0",
         port=8000,
-        reload=True,
+        reload=False,  # Disabled to prevent interrupting long PDF processing
         log_level="info"
     )
