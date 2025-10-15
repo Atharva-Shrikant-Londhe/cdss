@@ -91,6 +91,8 @@ class MedicalEmbedder:
         """Create embeddings for all chunks"""
         texts = [chunk.text for chunk in chunks]
         
+        print(f"   🔮 Creating embeddings for {len(texts)} chunks using {self.model_name}...")
+        
         try:
             embeddings = self.model.encode(
                 texts,
@@ -98,6 +100,7 @@ class MedicalEmbedder:
                 convert_to_numpy=True,
                 batch_size=32
             )
+            print(f"   ✅ Embeddings created: shape {embeddings.shape}")
             return embeddings
             
         except Exception as e:

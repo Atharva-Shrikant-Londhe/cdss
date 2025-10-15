@@ -170,8 +170,11 @@ class EnhancedChunkProcessor:
         """
         from models.data_models import Chunk
         
+        total_chunks = len(chunks)
+        print(f"   📋 Processing {total_chunks} chunks for entity extraction...")
+        
         processed_chunks = []
-        for chunk_data in chunks:
+        for i, chunk_data in enumerate(chunks, 1):
             # Extract entities
             entities = self.entity_extractor.extract_entities(chunk_data['text'])
             
@@ -187,9 +190,13 @@ class EnhancedChunkProcessor:
                 entities=entities,
                 chunk_id=chunk_data['chunk_id'],
                 source_page=chunk_data['page'],
-                chunk_type=chunk_data['type'],
+                chunk_type=chunk_data.get('chunk_type', chunk_data.get('type', 'text')),
                 source=source_name  # Add source name
             )
             processed_chunks.append(chunk)
+            
+            # Progress logging every 10 chunks or at the end
+            if i % 10 == 0 or i == total_chunks:
+                print(f"      ⏳ Processed {i}/{total_chunks} chunks ({i*100//total_chunks}%)")
         
         return processed_chunks

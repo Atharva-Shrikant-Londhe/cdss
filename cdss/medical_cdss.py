@@ -97,12 +97,16 @@ class MedicalCDSS:
                 use_hybrid = False
                 print("âœ“ Using Dense Search only (FAISS)")
         
-        print("\nStep 1: Extracting text and tables from PDF...")
+        import time
+        start_time = time.time()
+        
         # Use new LangChain-based multi-column extraction
         pdf_processor = PDFProcessor(file_path=pdf_path)
         langchain_documents = pdf_processor.load()
         
         # Convert LangChain Documents to text_blocks format for semantic chunker
+        print(f"\n   📝 Step 1: Converting {len(langchain_documents)} documents to text blocks...")
+        step_start = time.time()
         text_blocks = []
         for doc in langchain_documents:
             text_blocks.append({
@@ -110,11 +114,24 @@ class MedicalCDSS:
                 'text': doc.page_content,
                 'bbox': (0, 0, 0, 0)  # Not needed for semantic chunking
             })
+        step_time = time.time() - step_start
+        print(f"   ✅ Converted {len(text_blocks)} text blocks")
+        print(f"   ⏱️  Step 1 completed in {step_time:.2f} seconds")
         
         # Extract tables separately (using PyMuPDF)
+        import fitz
         tables = []
         doc = fitz.open(pdf_path)
+        total_pages = len(doc)
+        print(f"\n   📊 Step 2: Extracting tables from {total_pages} pages...")
+        print(f"      (This runs separately for better table detection)")
+        step_start = time.time()
+        
         for page_num, page in enumerate(doc):
+            # Progress every 100 pages
+            if (page_num + 1) % 100 == 0 or (page_num + 1) == total_pages:
+                print(f"      ⏳ Table extraction: {page_num + 1}/{total_pages} pages ({(page_num + 1)*100//total_pages}%)")
+            
             try:
                 tabs = page.find_tables()
                 for table in tabs:
@@ -134,26 +151,30 @@ class MedicalCDSS:
             except Exception as e:
                 pass
         doc.close()
-        print(f"   ✅ Extracted {len(text_blocks)} text blocks and {len(tables)} tables")
         
-        print("Step 2: Creating semantic chunks...")
-        print("   ðŸ§  Using LangChain Semantic Chunking (Bio_ClinicalBERT - medical-optimized)")
+        step_time = time.time() - step_start
+        print(f"   ✅ Found {len(tables)} tables")
+        print(f"   ⏱️  Step 2 completed in {step_time:.2f} seconds")
+        print(f"   ✅ Total: {len(text_blocks)} text blocks + {len(tables)} tables\n")
+        
+        print(f"   🔄 Step 3: Creating chunks...")
+        step_start = time.time()
+        
         from processors.semantic_chunker import MedicalSemanticChunker
         
-        # Convert similarity threshold to percentile (0.75 â†’ 75th percentile)
-        breakpoint_percentile = self.config.SEMANTIC_SIMILARITY_THRESHOLD * 100
-        
         chunker = MedicalSemanticChunker(
-            min_chunk_size=self.config.MIN_CHUNK_SIZE,
-            max_chunk_size=self.config.MAX_CHUNK_SIZE,
-            breakpoint_threshold_type="percentile",
-            breakpoint_threshold_amount=breakpoint_percentile
+            chunk_size=512,
+            chunk_overlap=100
         )
         
         chunks = chunker.chunk_text(text_blocks, tables)
-        print(f"Created {len(chunks)} semantic chunks")
         
-        print("Step 3: Extracting medical entities...")
+        step_time = time.time() - step_start
+        print(f"   ⏱️  Step 3 completed in {step_time:.2f} seconds")
+        
+        print(f"\n   🧬 Step 4: Extracting entities...")
+        step_start = time.time()
+        
         self.entity_extractor = MedicalEntityExtractor(self.config.MEDICAL_NER_MODEL)
         chunk_processor = EnhancedChunkProcessor(self.entity_extractor)
         
@@ -170,11 +191,20 @@ class MedicalCDSS:
         
         processed_chunks = chunk_processor.process_chunks(chunks, source_name=pdf_name)
         
-        print("Step 4: Creating embeddings with MedEmbed...")
+        step_time = time.time() - step_start
+        print(f"   ⏱️  Step 4 completed in {step_time:.2f} seconds")
+        
+        print(f"\n   🔮 Step 5: Creating embeddings...")
+        step_start = time.time()
+        
         self.embedder = MedicalEmbedder(self.config.EMBEDDING_MODEL)
         embeddings = self.embedder.create_embeddings(processed_chunks)
         
-        print("Step 5: Building vector store...")
+        step_time = time.time() - step_start
+        print(f"   ⏱️  Step 5 completed in {step_time:.2f} seconds")
+        
+        print(f"\n   💾 Step 6: Building vector store...")
+        step_start = time.time()
         if use_mongodb:
             self.vector_store = MongoDBVectorStore(
                 dimension=self.embedder.dimension,
@@ -186,22 +216,25 @@ class MedicalCDSS:
             self.vector_store.add_chunks(processed_chunks, embeddings)
             # Set embedding function for queries
             self.vector_store.set_embedding_function(self.embedder)
-            print("âœ… MongoDB vector store ready!")
+            print("   ✅ MongoDB vector store ready!")
             
         elif use_hybrid:
             self.vector_store = HybridSearchVectorStore(self.embedder.dimension)
             self.vector_store.add_chunks(processed_chunks, embeddings)
-            print("âœ… Hybrid search vector store ready!")
+            print("   ✅ Hybrid search vector store ready!")
             
         else:
             from vectorstore.faiss_store import FAISSVectorStore
             self.vector_store = FAISSVectorStore(self.embedder.dimension)
             self.vector_store.add_chunks(processed_chunks, embeddings)
-            print("âœ… FAISS vector store ready!")
+            print("   ✅ FAISS vector store ready!")
         
-        print("\n" + "="*70)
-        print("PDF INGESTION COMPLETE!")
-        print("="*70)
+        step_time = time.time() - step_start
+        print(f"   ⏱️  Step 6 completed in {step_time:.2f} seconds")
+        
+        total_time = time.time() - start_time
+        print(f"\n✅ PDF INGESTION COMPLETE!")
+        print(f"⏱️  Total time: {total_time:.2f} seconds ({total_time/60:.2f} minutes)\n")
         
         # Print first chunk for verification
         if use_mongodb and hasattr(self.vector_store, 'get_first_chunk'):
@@ -214,7 +247,7 @@ class MedicalCDSS:
                 import json
                 print(json.dumps(first_chunk, indent=2, ensure_ascii=False))
             else:
-                print(f"âš ï¸ {first_chunk['error']}")
+                print(f"⚠️ {first_chunk['error']}")
             print("="*70)
     
     def _enrich_query_with_entities(self, user_query: str) -> tuple:
